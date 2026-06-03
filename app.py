@@ -41,6 +41,7 @@ st.markdown(
 
 # ---------- Load local models ----------
 base_path = os.path.dirname(os.path.abspath(__file__))
+
 models_path = os.path.join(base_path, "models")
 DB_PATH = os.path.join(base_path, "threat_history.db")
 
@@ -55,15 +56,55 @@ try:
 except Exception as e:
     st.warning(f"⚠️ Some models failed to load: {e}")
 
-# ---------- Load malware DB for hash lookup ----------
+# ---------- Load malware DB from CSV files (FIXED: explicit path) ----------
 def load_malware_db():
-    db_path = os.path.join(base_path, "malware_db.json")
-    if not os.path.exists(db_path):
+    import re
+    malware_dict = {}
+    
+    # Folder where your hash lists are stored (create this folder)
+    hash_folder = os.path.join(base_path, "malware_data")
+    
+    if not os.path.isdir(hash_folder):
+        st.sidebar.error(f"❌ Folder not found: {hash_folder}")
+        st.sidebar.info("Create a folder named 'malware_data' in your project root and put your hash .txt files there.")
         return {}
-    with open(db_path, "r", encoding="utf-8") as f:
-        return json.load(f)
+    
+    txt_files = [f for f in os.listdir(hash_folder) if f.endswith('.txt')]
+    if not txt_files:
+        st.sidebar.warning(f"⚠️ No .txt files found in {hash_folder}")
+        return {}
+    
+    st.sidebar.success(f"📁 Found {len(txt_files)} hash files")
+    
+    hash_pattern = re.compile(r'^[a-f0-9]{64}$')
+    total_hashes = 0
+    
+    for filename in txt_files:
+        filepath = os.path.join(hash_folder, filename)
+        count = 0
+        try:
+            with open(filepath, 'r', encoding='utf-8', errors='ignore') as f:
+                for line in f:
+                    h = line.strip().lower()
+                    if hash_pattern.match(h):
+                        malware_dict[h] = "Malware"
+                        count += 1
+            if count > 0:
+                st.sidebar.info(f"✅ Loaded {count} hashes ")
+                total_hashes += count
+            else:
+                st.sidebar.warning(f"⚠️ No valid SHA256 hashes")
+        except Exception as e:
+            st.sidebar.error(f"Error reading : {e}")
+    
+    return malware_dict
 
 malware_db = load_malware_db()
+
+if malware_db:
+    st.sidebar.success(f"✅ Total {len(malware_db)} unique malware hashes loaded")
+else:
+    st.sidebar.warning("⚠️ No malware hashes loaded. Check CSV column names (should contain 'sha256' or 'hash')")
 
 # ---------- Helper: detect input type ----------
 def detect_input_type(text: str):
@@ -124,9 +165,8 @@ def scan_text(txt):
             prob = 1 - probs[safe_idx]
     return {"is_malicious": pred != "Safe", "confidence": prob, "label": pred}
 
-# ---------- GraphQL Tree Visualizer (Option A: clean hierarchy with arrows) ----------
+# ---------- GraphQL Tree Visualizer ----------
 def unwrap_type(type_obj):
-    """Return base type name after unwrapping NON_NULL and LIST."""
     if not type_obj:
         return None
     if type_obj.get('kind') in ['NON_NULL', 'LIST']:
@@ -134,7 +174,6 @@ def unwrap_type(type_obj):
     return type_obj.get('name')
 
 def format_field_type(type_obj):
-    """Return a readable string for a field type (e.g., '[Character!]!')."""
     if not type_obj:
         return "Unknown"
     kind = type_obj.get('kind')
@@ -146,11 +185,6 @@ def format_field_type(type_obj):
         return type_obj.get('name', 'Unknown')
 
 def build_tree_html(introspection_json):
-    """
-    Parse introspection JSON and generate an HTML/CSS tree view.
-    Shows only OBJECT, INPUT_OBJECT, INTERFACE, UNION types.
-    Fields that point to other objects show an arrow (→).
-    """
     try:
         data = json.loads(introspection_json)
         if 'data' in data and '__schema' in data['data']:
@@ -163,7 +197,6 @@ def build_tree_html(introspection_json):
         return None, f"Invalid JSON format: {e}"
 
     types = schema.get('types', [])
-    
     interesting_kinds = {'OBJECT', 'INPUT_OBJECT', 'INTERFACE', 'UNION'}
     type_map = {}
     
@@ -177,7 +210,7 @@ def build_tree_html(introspection_json):
         
         fields = []
         raw_fields = t.get('fields')
-        if raw_fields:  # FIX: only iterate if not None
+        if raw_fields:
             for field in raw_fields:
                 field_name = field.get('name')
                 field_type_obj = field.get('type', {})
@@ -197,7 +230,6 @@ def build_tree_html(introspection_json):
     if not type_map:
         return None, "No object/interface/union types found in schema"
     
-    # Identify root types (Query, Mutation, Subscription)
     roots = []
     for root_candidate in ['Query', 'Mutation', 'Subscription']:
         if root_candidate in type_map:
@@ -205,7 +237,6 @@ def build_tree_html(introspection_json):
     other_types = [t for t in type_map if t not in roots]
     ordered_types = roots + sorted(other_types)
     
-    # Build HTML
     html_parts = [
         '<div style="font-family: monospace; font-size: 14px; line-height: 1.6; color: #e0e0e0;">'
     ]
@@ -306,7 +337,6 @@ if page == "Threat Scanner":
                 if url_model is None:
                     st.error("URL model not available. Please check models directory.")
                 else:
-                    # Ensure URL has scheme for feature extraction (fallback)
                     url_to_scan = url_input.strip()
                     if not url_to_scan.startswith(('http://', 'https://')):
                         url_to_scan = 'http://' + url_to_scan
@@ -329,7 +359,6 @@ if page == "Threat Scanner":
                             except Exception as e:
                                 st.write(f"Explanation unavailable: {e}")
                         
-                        # Save to history
                         save_scan(DB_PATH, "URL", url_input.strip(), verdict, result["confidence"])
                     else:
                         st.error("Scan failed. Check model or input.")
@@ -367,7 +396,6 @@ if page == "Threat Scanner":
                             except Exception as e:
                                 st.write(f"Explanation unavailable: {e}")
                         
-                        # Save to history (truncate long text for display)
                         save_scan(DB_PATH, "Text", text_input.strip()[:200], verdict, result["confidence"])
                     else:
                         st.error("Scan failed.")
@@ -387,7 +415,6 @@ if page == "Threat Scanner":
             if not hash_input.strip():
                 st.warning("Please enter a SHA256 hash.")
             else:
-                # Basic validation (optional, but keeps user experience clean)
                 hash_value = hash_input.strip().lower()
                 if not re.fullmatch(r'[a-f0-9]{64}', hash_value):
                     st.warning("Invalid hash format. Please enter a 64-character hexadecimal SHA256 hash.")
@@ -401,7 +428,6 @@ if page == "Threat Scanner":
                     
                     st.markdown(f"<div class='result-box'><h3 style='color:{color}; margin:0;'>{verdict}</h3><p>Threat Score: {result['confidence']*100:.0f}%</p></div>", unsafe_allow_html=True)
                     
-                    # Save to history
                     save_scan(DB_PATH, "FileHash", hash_value, verdict, result["confidence"])
 
 # ========== PAGE 2: HISTORY DASHBOARD ==========
